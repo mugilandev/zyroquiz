@@ -623,7 +623,7 @@
     </div>
   </div>
 
-  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://js.pusher.com/8.2/pusher.min.js"></script>
   <script>
     // ===== Audio Context for Buzzer Sound =====
     let audioCtx = null;
@@ -636,25 +636,16 @@
     }
 
     function playBuzzerSound() {
-      // Attempt to play user's custom buzzer.mp3
       customBuzzerAudio.play()
-        .then(() => {
-          customBuzzerAudio.currentTime = 0;
-        })
-        .catch((err) => {
-          // Fall back to synth sound if custom mp3 isn't available/loaded yet
-          playSynthBuzzer();
-        });
+        .then(() => { customBuzzerAudio.currentTime = 0; })
+        .catch(() => playSynthBuzzer());
     }
 
     function playSynthBuzzer() {
       initAudio();
       if (audioCtx.state === 'suspended') audioCtx.resume();
-
-      // Create a punchy buzzer sound
       const now = audioCtx.currentTime;
 
-      // Main buzz tone
       const osc1 = audioCtx.createOscillator();
       const gain1 = audioCtx.createGain();
       osc1.type = 'sawtooth';
@@ -662,12 +653,9 @@
       osc1.frequency.exponentialRampToValueAtTime(110, now + 0.15);
       gain1.gain.setValueAtTime(0.35, now);
       gain1.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
-      osc1.connect(gain1);
-      gain1.connect(audioCtx.destination);
-      osc1.start(now);
-      osc1.stop(now + 0.3);
+      osc1.connect(gain1); gain1.connect(audioCtx.destination);
+      osc1.start(now); osc1.stop(now + 0.3);
 
-      // Impact hit
       const osc2 = audioCtx.createOscillator();
       const gain2 = audioCtx.createGain();
       osc2.type = 'square';
@@ -675,12 +663,9 @@
       osc2.frequency.exponentialRampToValueAtTime(80, now + 0.08);
       gain2.gain.setValueAtTime(0.5, now);
       gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
-      osc2.connect(gain2);
-      gain2.connect(audioCtx.destination);
-      osc2.start(now);
-      osc2.stop(now + 0.1);
+      osc2.connect(gain2); gain2.connect(audioCtx.destination);
+      osc2.start(now); osc2.stop(now + 0.1);
 
-      // Confirmation chime
       const osc3 = audioCtx.createOscillator();
       const gain3 = audioCtx.createGain();
       osc3.type = 'sine';
@@ -688,16 +673,31 @@
       gain3.gain.setValueAtTime(0, now);
       gain3.gain.linearRampToValueAtTime(0.2, now + 0.06);
       gain3.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
-      osc3.connect(gain3);
-      gain3.connect(audioCtx.destination);
-      osc3.start(now + 0.05);
-      osc3.stop(now + 0.35);
+      osc3.connect(gain3); gain3.connect(audioCtx.destination);
+      osc3.start(now + 0.05); osc3.stop(now + 0.35);
     }
 
-    // ===== Socket Connection =====
-    const socket = io();
+    // ===== Pusher Connection =====
+    // IMPORTANT: Replace 'YOUR_PUSHER_KEY' and 'YOUR_PUSHER_CLUSTER' with your actual values
+    // or set them via a meta tag / window variable injected by the server.
+    const PUSHER_KEY = window.PUSHER_KEY || 'a715c1e79235465c7a1e';
+    const PUSHER_CLUSTER = window.PUSHER_CLUSTER || 'ap2';
 
-    // DOM elements
+    const pusherClient = new Pusher(PUSHER_KEY, { cluster: PUSHER_CLUSTER });
+    const channel = pusherClient.subscribe('quiz');
+
+    // Connection status
+    pusherClient.connection.bind('connected', () => {
+      connectionBar.className = 'connection-bar connected';
+    });
+    pusherClient.connection.bind('disconnected', () => {
+      connectionBar.className = 'connection-bar disconnected';
+    });
+    pusherClient.connection.bind('unavailable', () => {
+      connectionBar.className = 'connection-bar disconnected';
+    });
+
+    // ===== DOM Elements =====
     const joinScreen = document.getElementById('join-screen');
     const buzzerScreen = document.getElementById('buzzer-screen');
     const teamNameInput = document.getElementById('team-name');
@@ -713,20 +713,8 @@
     let hasPressed = false;
     let buzzerEnabled = true;
 
-    // Connection status
-    socket.on('connect', () => {
-      connectionBar.className = 'connection-bar connected';
-      if (teamName) {
-        socket.emit('team-join', teamName);
-      }
-    });
-
-    socket.on('disconnect', () => {
-      connectionBar.className = 'connection-bar disconnected';
-    });
-
-    // Join team
-    function joinTeam() {
+    // ===== Join Team =====
+    async function joinTeam() {
       const name = teamNameInput.value.trim();
       if (!name) {
         errorMsg.textContent = 'Please enter a team name';
@@ -738,31 +726,44 @@
       errorMsg.style.display = 'none';
       joinBtn.disabled = true;
       joinBtn.textContent = 'Joining...';
-      socket.emit('team-join', name);
+
+      try {
+        const res = await fetch('/api/join', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ teamName: name }),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          joinBtn.disabled = false;
+          joinBtn.textContent = 'Continue';
+          errorMsg.textContent = data.error || 'Failed to join. Try again.';
+          errorMsg.style.display = 'block';
+          teamNameInput.focus();
+          return;
+        }
+
+        // Success
+        teamName = data.teamName;
+        buzzerEnabled = data.buzzerEnabled;
+
+        joinBtn.disabled = false;
+        joinBtn.textContent = 'Continue';
+        joinScreen.style.display = 'none';
+        buzzerScreen.style.display = 'block';
+        displayTeamName.textContent = teamName;
+        initAudio();
+
+        // Apply initial buzzer state
+        applyBuzzerState(buzzerEnabled);
+      } catch (err) {
+        joinBtn.disabled = false;
+        joinBtn.textContent = 'Continue';
+        errorMsg.textContent = 'Network error. Please try again.';
+        errorMsg.style.display = 'block';
+      }
     }
-
-    // Join result handlers
-    socket.on('join-success', (name) => {
-      teamName = name;
-      joinBtn.disabled = false;
-      joinBtn.textContent = 'Continue';
-
-      // Switch screens
-      joinScreen.style.display = 'none';
-      buzzerScreen.style.display = 'block';
-      displayTeamName.textContent = teamName;
-      
-      // Init audio on user interaction
-      initAudio();
-    });
-
-    socket.on('join-error', (msg) => {
-      joinBtn.disabled = false;
-      joinBtn.textContent = 'Continue';
-      errorMsg.textContent = msg;
-      errorMsg.style.display = 'block';
-      teamNameInput.focus();
-    });
 
     joinBtn.addEventListener('click', joinTeam);
     teamNameInput.addEventListener('keypress', (e) => {
@@ -770,18 +771,33 @@
       errorMsg.style.display = 'none';
     });
 
-    // Buzzer press
-    buzzerBtn.addEventListener('click', () => {
-      if (hasPressed || !buzzerEnabled) return;
-      
+    // ===== Buzzer Press =====
+    buzzerBtn.addEventListener('click', async () => {
+      if (hasPressed || !buzzerEnabled || !teamName) return;
+
       playBuzzerSound();
-      socket.emit('buzzer-press');
+
+      try {
+        const res = await fetch('/api/buzz', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ teamName }),
+        });
+        const data = await res.json();
+
+        if (res.ok && data.entry) {
+          // Show confirmed state immediately from response
+          handleBuzzerConfirmed(data.entry);
+        }
+      } catch (err) {
+        console.error('Buzz error:', err);
+      }
     });
 
-    // Buzzer confirmed
-    socket.on('buzzer-confirmed', (entry) => {
+    function handleBuzzerConfirmed(entry) {
       hasPressed = true;
       buzzerBtn.classList.add('pressed');
+      buzzerBtn.classList.remove('disabled');
       buzzerBtn.textContent = '✓';
       buzzerStatus.textContent = 'Buzzed in!';
       buzzerStatus.className = 'buzzer-status pressed-status';
@@ -793,12 +809,10 @@
       wave.className = 'shockwave';
       wrapper.appendChild(wave);
       setTimeout(() => wave.remove(), 800);
-    });
+    }
 
-    // Buzzer state changed (enable/disable)
-    socket.on('buzzer-state', (enabled) => {
+    function applyBuzzerState(enabled) {
       buzzerEnabled = enabled;
-      
       if (!hasPressed) {
         if (enabled) {
           buzzerBtn.classList.remove('disabled');
@@ -812,26 +826,30 @@
           buzzerStatus.className = 'buzzer-status disabled-status';
         }
       }
+    }
+
+    // ===== Pusher Event Handlers =====
+
+    // Buzzer state changed by admin
+    channel.bind('buzzer-state', (enabled) => {
+      applyBuzzerState(enabled);
     });
 
-    // When admin clears presses, reset for this team
-    socket.on('presses-update', (presses) => {
+    // Presses updated (clear event resets team buzzer)
+    channel.bind('presses-update', (presses) => {
       if (presses.length === 0 && hasPressed) {
         hasPressed = false;
         buzzerBtn.classList.remove('pressed');
         pressTime.textContent = '';
-        
-        if (buzzerEnabled) {
-          buzzerBtn.classList.remove('disabled');
-          buzzerBtn.textContent = 'BUZZ!';
-          buzzerStatus.textContent = 'Tap the buzzer to answer';
-          buzzerStatus.className = 'buzzer-status';
-        } else {
-          buzzerBtn.classList.add('disabled');
-          buzzerBtn.textContent = '🔒';
-          buzzerStatus.textContent = 'Buzzer is locked';
-          buzzerStatus.className = 'buzzer-status disabled-status';
-        }
+        applyBuzzerState(buzzerEnabled);
+      }
+    });
+
+    // ===== Cleanup on page leave =====
+    window.addEventListener('beforeunload', () => {
+      if (teamName) {
+        // Use sendBeacon for reliable delivery on page close
+        navigator.sendBeacon('/api/disconnect', JSON.stringify({ teamName }));
       }
     });
 
@@ -854,84 +872,59 @@
       constructor(x, y) {
         this.x = x;
         this.y = y;
-        this.size = Math.random() * 2 + 1.2; // 1.2px to 3.2px base
+        this.size = Math.random() * 2 + 1.2;
         this.speedX = (Math.random() - 0.5) * 2.5;
         this.speedY = (Math.random() - 0.5) * 2.5;
-        this.color = `rgba(255, ${Math.floor(Math.random() * 60 + 40)}, 60, ${Math.random() * 0.4 + 0.6})`; // bright red/orange sparks
+        this.color = `rgba(255, ${Math.floor(Math.random() * 60 + 40)}, 60, ${Math.random() * 0.4 + 0.6})`;
         this.alpha = 1;
         this.decay = Math.random() * 0.02 + 0.015;
-        this.angle = Math.random() * Math.PI; // initial rotation angle
-        this.spin = (Math.random() - 0.5) * 0.06; // rotation speed
+        this.angle = Math.random() * Math.PI;
+        this.spin = (Math.random() - 0.5) * 0.06;
       }
-
       update() {
         this.x += this.speedX;
         this.y += this.speedY;
         this.alpha -= this.decay;
         this.angle += this.spin;
       }
-
       draw() {
         ctx.save();
         ctx.globalAlpha = this.alpha;
         ctx.translate(this.x, this.y);
         ctx.rotate(this.angle);
-        
         ctx.beginPath();
         ctx.fillStyle = this.color;
         ctx.shadowBlur = this.size * 2.5;
         ctx.shadowColor = '#ff3838';
-        
-        // Draw a gorgeous 4-pointed sparkle star using quadratic curves
         ctx.moveTo(0, -this.size * 1.6);
         ctx.quadraticCurveTo(0, 0, this.size * 1.6, 0);
         ctx.quadraticCurveTo(0, 0, 0, this.size * 1.6);
         ctx.quadraticCurveTo(0, 0, -this.size * 1.6, 0);
         ctx.quadraticCurveTo(0, 0, 0, -this.size * 1.6);
-        
         ctx.fill();
         ctx.restore();
       }
     }
 
     function addTrail(x, y) {
-      // Spawn 2-3 particles per move event to look premium
-      for (let i = 0; i < 2; i++) {
-        trailParticles.push(new TrailParticle(x, y));
-      }
+      for (let i = 0; i < 2; i++) trailParticles.push(new TrailParticle(x, y));
     }
 
-    // Mouse movement
-    window.addEventListener('mousemove', (e) => {
-      addTrail(e.clientX, e.clientY);
-    });
-
-    // Touch events (Mobile fingers)
+    window.addEventListener('mousemove', (e) => addTrail(e.clientX, e.clientY));
     window.addEventListener('touchmove', (e) => {
-      if (e.touches.length > 0) {
-        const touch = e.touches[0];
-        addTrail(touch.clientX, touch.clientY);
-      }
+      if (e.touches.length > 0) addTrail(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: true });
-
     window.addEventListener('touchstart', (e) => {
-      if (e.touches.length > 0) {
-        const touch = e.touches[0];
-        addTrail(touch.clientX, touch.clientY);
-      }
+      if (e.touches.length > 0) addTrail(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: true });
 
     function animateTrail() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      
       for (let i = trailParticles.length - 1; i >= 0; i--) {
         const p = trailParticles[i];
         p.update();
-        if (p.alpha <= 0) {
-          trailParticles.splice(i, 1);
-        } else {
-          p.draw();
-        }
+        if (p.alpha <= 0) trailParticles.splice(i, 1);
+        else p.draw();
       }
       requestAnimationFrame(animateTrail);
     }
@@ -944,19 +937,12 @@
       for (let i = 0; i < count; i++) {
         const p = document.createElement('div');
         p.className = 'particle';
-        
-        // Random dimensions
-        const size = Math.random() * 3 + 2; // 2px to 5px
+        const size = Math.random() * 3 + 2;
         p.style.width = `${size}px`;
         p.style.height = `${size}px`;
-        
-        // Random horizontal position
         p.style.left = `${Math.random() * 100}vw`;
-        
-        // Random speed & delay
-        p.style.animationDuration = `${Math.random() * 10 + 10}s`; // 10s to 20s
+        p.style.animationDuration = `${Math.random() * 10 + 10}s`;
         p.style.animationDelay = `-${Math.random() * 20}s`;
-        
         container.appendChild(p);
       }
     }

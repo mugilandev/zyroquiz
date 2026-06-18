@@ -670,11 +670,16 @@
     ⚠ Disconnected — Reconnecting...
   </div>
 
-  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://js.pusher.com/8.2/pusher.min.js"></script>
   <script>
-    const socket = io();
+    // ===== Pusher Connection =====
+    const PUSHER_KEY = window.PUSHER_KEY || 'a715c1e79235465c7a1e';
+    const PUSHER_CLUSTER = window.PUSHER_CLUSTER || 'ap2';
 
-    // DOM
+    const pusherClient = new Pusher(PUSHER_KEY, { cluster: PUSHER_CLUSTER });
+    const channel = pusherClient.subscribe('quiz');
+
+    // ===== DOM =====
     const buzzerToggle = document.getElementById('buzzer-toggle');
     const toggleStatus = document.getElementById('toggle-status');
     const clearBtn = document.getElementById('clear-btn');
@@ -688,36 +693,67 @@
 
     let currentPresses = [];
 
-    // Connection
-    socket.on('connect', () => {
+    // ===== Connection Status =====
+    pusherClient.connection.bind('connected', () => {
       connectionBar.className = 'connection-bar connected';
-      socket.emit('admin-join');
+      loadInitialState();
     });
-
-    socket.on('disconnect', () => {
+    pusherClient.connection.bind('disconnected', () => {
+      connectionBar.className = 'connection-bar disconnected';
+    });
+    pusherClient.connection.bind('unavailable', () => {
       connectionBar.className = 'connection-bar disconnected';
     });
 
-    // Toggle buzzer
-    buzzerToggle.addEventListener('change', () => {
+    // ===== Load current state on connect =====
+    async function loadInitialState() {
+      try {
+        const res = await fetch('/api/admin-join');
+        const data = await res.json();
+        if (res.ok) {
+          applyBuzzerState(data.buzzerEnabled);
+          renderPresses(data.presses);
+          renderTeams(data.teams);
+        }
+      } catch (err) {
+        console.error('Failed to load initial state:', err);
+      }
+    }
+
+    // ===== Toggle Buzzer =====
+    buzzerToggle.addEventListener('change', async () => {
       const enabled = buzzerToggle.checked;
-      socket.emit('toggle-buzzer', enabled);
+      try {
+        await fetch('/api/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled }),
+        });
+      } catch (err) {
+        console.error('Toggle error:', err);
+        // Revert toggle on failure
+        buzzerToggle.checked = !enabled;
+      }
     });
 
-    // Clear timestamps
-    clearBtn.addEventListener('click', () => {
-      socket.emit('clear-presses');
+    // ===== Clear Timestamps =====
+    clearBtn.addEventListener('click', async () => {
+      try {
+        await fetch('/api/clear', { method: 'POST' });
+      } catch (err) {
+        console.error('Clear error:', err);
+      }
     });
 
-    // Buzzer state update
-    socket.on('buzzer-state', (enabled) => {
+    // ===== Helper: Apply Buzzer State =====
+    function applyBuzzerState(enabled) {
       buzzerToggle.checked = enabled;
       toggleStatus.textContent = enabled ? 'Enabled' : 'Disabled';
       toggleStatus.className = `toggle-status ${enabled ? 'enabled' : 'disabled'}`;
-    });
+    }
 
-    // Presses update
-    socket.on('presses-update', (presses) => {
+    // ===== Helper: Render Presses Table =====
+    function renderPresses(presses) {
       currentPresses = presses;
       pressCount.textContent = presses.length;
       clearBtn.disabled = presses.length === 0;
@@ -767,10 +803,10 @@
 
       html += '</tbody></table></div>';
       tableContent.innerHTML = html;
-    });
+    }
 
-    // Teams update
-    socket.on('teams-update', (teams) => {
+    // ===== Helper: Render Teams =====
+    function renderTeams(teams) {
       const count = teams.length;
       teamCount.textContent = `${count} team${count !== 1 ? 's' : ''} connected`;
       teamsCountBadge.textContent = count;
@@ -791,22 +827,32 @@
       });
       html += '</div>';
       teamsContent.innerHTML = html;
+    }
+
+    // ===== Pusher Event Handlers =====
+    channel.bind('buzzer-state', (enabled) => {
+      applyBuzzerState(enabled);
     });
 
-    // Export CSV click event
+    channel.bind('presses-update', (presses) => {
+      renderPresses(presses);
+    });
+
+    channel.bind('teams-update', (teams) => {
+      renderTeams(teams);
+    });
+
+    // ===== Export CSV =====
     exportBtn.addEventListener('click', () => {
       if (currentPresses.length === 0) return;
 
-      // Build CSV headers and rows
       let csvContent = '\uFEFFRank,Team Name,Timestamp\r\n';
       currentPresses.forEach((entry, index) => {
-        // Escape quotes and commas in team names
         const escapedName = `"${entry.teamName.replace(/"/g, '""')}"`;
         const displayTime = `"${entry.displayTime}"`;
         csvContent += `${index + 1},${escapedName},${displayTime}\r\n`;
       });
 
-      // Trigger standard browser download
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
